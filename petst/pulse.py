@@ -1,67 +1,93 @@
+"""Pulse time model with unified time reference."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-import numpy as np
+from typing import Any
 
 from .config import Config
 
 
 @dataclass(frozen=True)
 class PulseSlice:
-    """Time support of a pulse at a particular z."""
+    """Time support interval for a pulse at given z position."""
 
-    i: int
     t_low_s: float
     t_high_s: float
+
+    def duration_s(self) -> float:
+        return self.t_high_s - self.t_low_s
+
+    def center_s(self) -> float:
+        return 0.5 * (self.t_low_s + self.t_high_s)
 
     def interval(self) -> tuple[float, float]:
         return (self.t_low_s, self.t_high_s)
 
 
-def pulse_emission_time(i: int, cfg: Config, t_ref_s: float = 0.0) -> float:
-    """Pulse emission time at the system input.
-
-    This uses the effective interval seen from the modulation (Δt_FI,eff).
-    """
-
-    return t_ref_s + i * cfg.dt_fi_eff_s
+PulseSupport = PulseSlice
 
 
-def pulse_support_at_z(i: int, z_m: float, cfg: Config, t_ref_s: float = 0.0) -> PulseSlice:
-    """Return [t_low, t_high] for pulse i at position z.
-
-    Model:
-      - Central arrival time: t_c = t_emit(i) + β1 z
-      - If (β2, Δω) available: wedge half-width = |β2| (Δω/2) z
-      - Else: rectangle width scaled linearly so that width(L_pre)=Δt_p(L_pre)
-    """
-
-    t_emit = pulse_emission_time(i, cfg, t_ref_s=t_ref_s)
-    t_c = t_emit + cfg.beta1_s_m * z_m
-
-    if cfg.beta2_s2_m is not None and cfg.domega_rad_s is not None:
-        half = abs(cfg.beta2_s2_m) * 0.5 * abs(cfg.domega_rad_s) * z_m
-        return PulseSlice(i=i, t_low_s=t_c - half, t_high_s=t_c + half)
-
-    # Rectangle (no spectral params): scale linearly with z to keep physical monotonicity
-    width_Lpre = cfg.pulse_width_at_Lpre()
-    scale = (z_m / cfg.L_pre_m) if cfg.L_pre_m > 0 else 1.0
-    width = width_Lpre * max(scale, 0.0)
-    half = 0.5 * width
-    return PulseSlice(i=i, t_low_s=t_c - half, t_high_s=t_c + half)
+def pulse_emission_time(i: int, cfg: Config) -> float:
+    """Pulse emission time at the input (z=0, t=0 reference)."""
+    dt_fi_eff = cfg.dt_pd_s / cfg.n_channels
+    return i * dt_fi_eff
 
 
-def pulse_band_at_z_for_indices(indices: list[int], z_m: float, cfg: Config, t_ref_s: float = 0.0) -> list[PulseSlice]:
-    return [pulse_support_at_z(i, z_m, cfg, t_ref_s=t_ref_s) for i in indices]
+def pulse_support_at_z(i: int, z: float, cfg: Config) -> PulseSlice:
+    """Pulse support time at position z with unified reference."""
+    t_emit = pulse_emission_time(i, cfg)
+    t_low = t_emit + cfg.beta1_s_m * z
+    width = cfg.pulse_width_at_Lpre()
+    return PulseSlice(
+        t_low_s=t_low,
+        t_high_s=t_low + width,
+    )
 
 
-def suggest_pulse_indices_around_time(t_mod_s: float, z_mod_m: float, cfg: Config, span: int = 6) -> list[int]:
-    """Pick pulse indices around the expected carrier region.
+def suggest_pulse_indices_around_time(
+    *, t_mod_s: float, z_mod_m: float, cfg: Config, span: int = 6
+) -> list[int]:
+    """Suggest pulse indices around modulation time/position."""
+    dt_fi_eff = cfg.dt_pd_s / cfg.n_channels
+    i_center_est = (t_mod_s - cfg.beta1_s_m * z_mod_m) / dt_fi_eff
+    i_center = int(round(i_center_est))
 
-    Uses the central-arrival-time estimate to locate the nearest i.
-    """
-    t_ref = 0.0
-    # t_mod ≈ i*Δt_eff + β1 z_mod => i ≈ (t_mod - β1 z_mod)/Δt_eff
-    i0 = int(round((t_mod_s - cfg.beta1_s_m * z_mod_m - t_ref) / cfg.dt_fi_eff_s))
-    return list(range(i0 - span, i0 + span + 1))
+    half_span = span // 2
+    indices = []
+    for di in range(-half_span, span - half_span):
+        i = i_center + di
+        if i >= 0:
+            indices.append(i)
+
+    return indices
+
+
+def validate_time_reference_consistency(
+    cfg: Config, *, i_test: int = 50, z_test: float = 1000.0
+) -> dict[str, Any]:
+    """Validate consistent time origin between emission and support."""
+    t_emit = pulse_emission_time(i_test, cfg)
+    support_at_origin = pulse_support_at_z(i_test, 0.0, cfg)
+    t_low_at_origin = support_at_origin.t_low_s
+    consistency_error_s = t_low_at_origin - t_emit
+
+    support_at_z = pulse_support_at_z(i_test, z_test, cfg)
+    t_low_at_z = support_at_z.t_low_s
+    expected_t_low = t_emit + cfg.beta1_s_m * z_test
+    propagation_error_s = t_low_at_z - expected_t_low
+
+    return {
+        "i_test": i_test,
+        "z_test": z_test,
+        "t_emit_s": t_emit,
+        "t_low_at_origin_s": t_low_at_origin,
+        "consistency_error_s": consistency_error_s,
+        "consistency_error_ns": consistency_error_s * 1e9,
+        "t_low_at_z_s": t_low_at_z,
+        "expected_t_low_s": expected_t_low,
+        "propagation_error_s": propagation_error_s,
+        "propagation_error_ns": propagation_error_s * 1e9,
+        "is_consistent": abs(consistency_error_s) < 1e-12
+        and abs(propagation_error_s) < 1e-12,
+    }

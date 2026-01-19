@@ -39,7 +39,6 @@ def select_carrier_index(
     t_mod_s: float,
     cfg: Config,
     amp_thresh: float = 0.1,
-    t_ref_s: float = 0.0,
 ) -> tuple[int, dict[int, float], ModulationWindow]:
     """Return i_carrier maximizing overlap with modulation window at z_mod.
 
@@ -51,7 +50,7 @@ def select_carrier_index(
     scores: dict[int, float] = {}
     t_in: dict[int, float] = {}
     for i in indices:
-        sl = pulse_support_at_z(i, z_mod_m, cfg, t_ref_s=t_ref_s)
+        sl = pulse_support_at_z(i, z_mod_m, cfg)
         s = overlap_len(sl.interval(), (win.t_start_s, win.t_end_s))
         scores[i] = s
         t_in[i] = sl.t_low_s
@@ -71,5 +70,5 @@ def select_carrier_index(
     return i_carrier, scores, win
 
 
-def carrier_pulse_slice(i_carrier: int, z_mod_m: float, cfg: Config, t_ref_s: float = 0.0) -> PulseSlice:
-    return pulse_support_at_z(i_carrier, z_mod_m, cfg, t_ref_s=t_ref_s)
+def carrier_pulse_slice(i_carrier: int, z_mod_m: float, cfg: Config) -> PulseSlice:
+    return pulse_support_at_z(i_carrier, z_mod_m, cfg)

@@ -1,3 +1,5 @@
+"""Configuration for analytical validation with noise=0 default."""
+
 from __future__ import annotations
 
 import math
@@ -27,9 +29,9 @@ def env_int(name: str, default: int | None = None) -> int | None:
 class Config:
     """Global configuration.
 
-    v04 submitted-demo policy:
-    - Must run out-of-the-box on Windows without requiring env vars.
-    - Env vars, when provided, override defaults for easy sweeps.
+    Analytical validation policy:
+    - NOISE_ALPHA=0 by default for analytical validation
+    - Env vars, when provided, override defaults for easy sweeps
     """
 
     # --- Geometry ---
@@ -48,16 +50,16 @@ class Config:
     dt_sample_s: float = 2e-12  # time grid step for waveform/zt plots
 
     # --- Pulse / dispersion model for z-t visualization ---
-    pulse_width_Lpre_s: float | None = 3.10e-10  # 310 ps # Δt_p(L_pre)
-    domega_rad_s: float | None = None        # spectral width used to render wedge, optional
-    beta2_s2_m: float | None = 1.7e-5        # β2 at ωc, optional
+    pulse_width_Lpre_s: float | None = 3.10e-10  # 310 ps
+    domega_rad_s: float | None = None            # spectral width for wedge, optional
+    beta2_s2_m: float | None = 1.7e-5            # beta2 at wc, optional
 
     # --- Modulation model ---
     kappa_tau: float = 0.1
     A_mod: float = 1.0
 
     # --- Step 3 (PD waveform) ---
-    noise_alpha: float = 0.05
+    noise_alpha: float = 0.0  # Changed: 0.0 for analytical validation (was 0.05)
     pd_window_factor: float = 2.0
     pd_dt_divisor: int = 200
 
@@ -82,11 +84,11 @@ class Config:
         return self.ng / self.c_m_s
 
     def pulse_width_at_Lpre(self) -> float:
-        """Return Δt_p(L_pre).
+        """Return pulse width at L_pre.
 
         Priority:
         1) Explicit pulse_width_Lpre_s
-        2) Compute from |beta2|*|domega|*L_pre if all present
+        2) Compute from |beta2| * |domega| * L_pre if all present
         """
         if self.pulse_width_Lpre_s is not None:
             return float(self.pulse_width_Lpre_s)
@@ -103,11 +105,12 @@ class Config:
         return self.tau_mod_s() * math.log(10.0)
 
     def M_time_mag(self) -> float:
-        """Time magnification factor M (v05 §2.4.2).
+        """Time magnification factor M.
 
         Submitted-demo definition:
-          M = |β2_chirp L_pre + β2_om L_mod + β2_chirp L_post| / |β2_chirp L_pre + β2_om L_mod|
-        where β2_om defaults to 0.
+          M = |beta2_chirp L_pre + beta2_om L_mod + beta2_chirp L_post|
+              / |beta2_chirp L_pre + beta2_om L_mod|
+        where beta2_om defaults to 0.
         """
         beta2_ch = self.beta2_chirp_s2_m if self.beta2_chirp_s2_m is not None else self.beta2_s2_m
         if beta2_ch is None:
@@ -128,7 +131,7 @@ def _validate_positive(name: str, value: float) -> float:
 
 
 def load_config_from_env() -> Config:
-    """Load config from environment variables (v04 policy: defaults available).
+    """Load config from environment variables.
 
     Env vars override defaults:
       - RING_RADIUS_M (default 2.5)
@@ -138,41 +141,58 @@ def load_config_from_env() -> Config:
       - PULSE_WIDTH_LPRE_S
       - DOMEGA_RAD_S, BETA2_S2_M (default 1.7e-5)
       - KAPPA_TAU, A_MOD
-      - NOISE_ALPHA, PD_WINDOW_FACTOR, PD_DT_DIVISOR
+      - NOISE_ALPHA (default 0.0), PD_WINDOW_FACTOR, PD_DT_DIVISOR
       - BETA2_CHIRP_S2_M, BETA2_OM_S2_M
     """
 
-    # Defaults chosen for the submitted demo (matches your v04 notes).
-    R = env_float("RING_RADIUS_M", 2.5)
-    Lpre = env_float("L_PRE_M", 1700.0)
+    defaults = {
+        "ring_radius_m": 2.5,
+        "L_pre_m": 1700.0,
+        "L_mod_m": 2.5,
+        "L_post_m": 15000.0,
+        "rep_rate_hz": 100e6,
+        "n_channels": 100,
+        "dt_sample_s": 2e-12,
+        "pulse_width_Lpre_s": 3.10e-10,
+        "domega_rad_s": None,
+        "beta2_s2_m": 1.7e-5,
+        "kappa_tau": 0.1,
+        "A_mod": 1.0,
+        "noise_alpha": 0.0,
+        "pd_window_factor": 2.0,
+        "pd_dt_divisor": 200,
+        "beta2_chirp_s2_m": None,
+        "beta2_om_s2_m": 0.0,
+        "c_m_s": 299_792_458.0,
+        "ng": 1.46,
+    }
 
-    R = _validate_positive("ring_radius_m", float(R))
-    Lpre = _validate_positive("L_pre_m", float(Lpre))
+    ring_radius_m = env_float("RING_RADIUS_M", defaults["ring_radius_m"])
+    L_pre_m = env_float("L_PRE_M", defaults["L_pre_m"])
 
-    n_channels = int(env_int("N_CHANNELS", 100) or 100)
-    if n_channels <= 0:
-        raise ValueError(f"n_channels must be > 0, got {n_channels!r}")
-
-    pd_dt_divisor = int(env_int("PD_DT_DIVISOR", 200) or 200)
-    if pd_dt_divisor <= 0:
-        raise ValueError(f"pd_dt_divisor must be > 0, got {pd_dt_divisor!r}")
+    if ring_radius_m is None or L_pre_m is None:
+        raise ValueError("RING_RADIUS_M and L_PRE_M are required")
 
     return Config(
-        ring_radius_m=R,
-        L_pre_m=Lpre,
-        L_mod_m=float(env_float("L_MOD_M", 2.5)),
-        L_post_m=float(env_float("L_POST_M", 1.5e4)),
-        rep_rate_hz=float(env_float("REP_RATE_HZ", 100e6)),
-        n_channels=n_channels,
-        dt_sample_s=float(env_float("DT_SAMPLE_S", 2e-12)),
-        pulse_width_Lpre_s=env_float("PULSE_WIDTH_LPRE_S"),
-        domega_rad_s=env_float("DOMEGA_RAD_S"),
-        beta2_s2_m=env_float("BETA2_S2_M", 1.7e-5),
-        kappa_tau=float(env_float("KAPPA_TAU", 0.1)),
-        A_mod=float(env_float("A_MOD", 1.0)),
-        noise_alpha=float(env_float("NOISE_ALPHA", 0.05)),
-        pd_window_factor=float(env_float("PD_WINDOW_FACTOR", 2.0)),
-        pd_dt_divisor=pd_dt_divisor,
-        beta2_chirp_s2_m=env_float("BETA2_CHIRP_S2_M"),
-        beta2_om_s2_m=float(env_float("BETA2_OM_S2_M", 0.0)),
+        ring_radius_m=_validate_positive("ring_radius_m", ring_radius_m),
+        L_pre_m=_validate_positive("L_pre_m", L_pre_m),
+        L_mod_m=_validate_positive("L_mod_m", env_float("L_MOD_M", defaults["L_mod_m"])),
+        L_post_m=_validate_positive("L_post_m", env_float("L_POST_M", defaults["L_post_m"])),
+        rep_rate_hz=_validate_positive("rep_rate_hz", env_float("REP_RATE_HZ", defaults["rep_rate_hz"])),
+        n_channels=env_int("N_CHANNELS", defaults["n_channels"]),
+        dt_sample_s=_validate_positive("dt_sample_s", env_float("DT_SAMPLE_S", defaults["dt_sample_s"])),
+        pulse_width_Lpre_s=env_float("PULSE_WIDTH_LPRE_S", defaults["pulse_width_Lpre_s"]),
+        domega_rad_s=env_float("DOMEGA_RAD_S", defaults["domega_rad_s"]),
+        beta2_s2_m=env_float("BETA2_S2_M", defaults["beta2_s2_m"]),
+        kappa_tau=_validate_positive("kappa_tau", env_float("KAPPA_TAU", defaults["kappa_tau"])),
+        A_mod=_validate_positive("A_mod", env_float("A_MOD", defaults["A_mod"])),
+        noise_alpha=env_float("NOISE_ALPHA", defaults["noise_alpha"]),
+        pd_window_factor=_validate_positive(
+            "pd_window_factor", env_float("PD_WINDOW_FACTOR", defaults["pd_window_factor"])
+        ),
+        pd_dt_divisor=env_int("PD_DT_DIVISOR", defaults["pd_dt_divisor"]),
+        beta2_chirp_s2_m=env_float("BETA2_CHIRP_S2_M", defaults["beta2_chirp_s2_m"]),
+        beta2_om_s2_m=env_float("BETA2_OM_S2_M", defaults["beta2_om_s2_m"]),
+        c_m_s=defaults["c_m_s"],
+        ng=defaults["ng"],
     )
